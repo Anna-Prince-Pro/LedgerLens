@@ -49,7 +49,21 @@ export interface Receipt {
   exchangeRateDate: string | null;
   paidBy: string;
   flags: ReceiptFlag[];
+  containsAlcohol?: boolean;
   notes?: string;
+}
+
+export interface ExtractionResponse {
+  merchant: ExtractedField<string>;
+  date: ExtractedField<string>;
+  total: ExtractedField<number>;
+  tax: ExtractedField<number>;
+  currency: ExtractedField<string>;
+  category: ExtractedField<string>;
+  language: string;
+  lineItems: LineItem[];
+  containsAlcohol: boolean;
+  isUnreadable: boolean;
 }
 
 export interface PolicyRule {
