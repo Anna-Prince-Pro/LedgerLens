@@ -8,6 +8,7 @@ import { getSupportedMimeType } from "@/lib/files";
 interface ReceiptUploadZoneProps {
   targetCurrency: SupportedCurrency;
   processingCount: number;
+  isLoadingDemoPack: boolean;
   onFilesSelected: (files: File[]) => void;
   onDemoPackClick: () => void;
 }
@@ -18,6 +19,7 @@ const ACCEPTED_INPUT =
 export function ReceiptUploadZone({
   targetCurrency,
   processingCount,
+  isLoadingDemoPack,
   onFilesSelected,
   onDemoPackClick,
 }: ReceiptUploadZoneProps) {
@@ -134,10 +136,15 @@ export function ReceiptUploadZone({
         <button
           type="button"
           onClick={onDemoPackClick}
-          className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
+          disabled={isLoadingDemoPack || processingCount > 0}
+          className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
         >
-          <Sparkles className="h-4 w-4 text-emerald-600" />
-          Load Demo Pack
+          {isLoadingDemoPack ? (
+            <Loader2 className="h-4 w-4 animate-spin text-emerald-600" />
+          ) : (
+            <Sparkles className="h-4 w-4 text-emerald-600" />
+          )}
+          {isLoadingDemoPack ? "Loading Demo Pack..." : "Load Demo Pack"}
         </button>
 
         {processingCount > 0 && (

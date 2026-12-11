@@ -190,8 +190,9 @@ export function ReceiptsTable({
             <button
               type="button"
               onClick={onClearAll}
-              className="cursor-pointer rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
             >
+              <Trash2 className="h-3.5 w-3.5" />
               Clear All
             </button>
           )}

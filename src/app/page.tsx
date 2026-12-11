@@ -8,6 +8,7 @@ import {
   Download,
   FileSpreadsheet,
   Globe,
+  Loader2,
   PanelRightClose,
   PanelRightOpen,
   ReceiptText,
@@ -52,6 +53,14 @@ const DEFAULT_POLICY_RULES: PolicyRule = {
 };
 
 const DEFAULT_PARTICIPANTS = ["Me"];
+
+const DEMO_SAMPLE_FILES = [
+  "01-tokyo-cafe-jpy.pdf",
+  "02-berlin-hotel-eur.pdf",
+  "03-nyc-bistro-usd-alcohol.pdf",
+  "04-berlin-hotel-eur-duplicate.pdf",
+  "05-unreadable-cropped.pdf",
+] as const;
 
 const CURRENCIES: { code: SupportedCurrency; symbol: string; label: string }[] =
   [
@@ -141,6 +150,7 @@ export default function Home() {
     null
   );
   const [isRecalculatingFx, setIsRecalculatingFx] = useState<boolean>(false);
+  const [isLoadingDemoPack, setIsLoadingDemoPack] = useState<boolean>(false);
   const [policyRules, setPolicyRules] =
     useState<PolicyRule>(DEFAULT_POLICY_RULES);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
@@ -294,10 +304,6 @@ export default function Home() {
 
   const currencySymbol =
     CURRENCIES.find((c) => c.code === targetCurrency)?.symbol ?? "$";
-
-  const triggerPlaceholderAction = (label: string) => {
-    setActionNotice(`${label} will be wired in the next step.`);
-  };
 
   const handleExportCSV = () => {
     const ok = exportReceiptsToCSV(receipts, targetCurrency);
@@ -567,11 +573,41 @@ export default function Home() {
     }
   };
 
-  const handleFilesSelected = (files: File[]) => {
+  const handleFilesSelected = async (files: File[]) => {
     setActionNotice(null);
-    files.forEach((file) => {
-      void processSingleFile(file);
-    });
+    await Promise.all(files.map((file) => processSingleFile(file)));
+  };
+
+  const handleLoadDemoPack = async () => {
+    if (isLoadingDemoPack) return;
+    setActiveTab("receipts");
+    setActionNotice(null);
+    setIsLoadingDemoPack(true);
+
+    try {
+      const files = await Promise.all(
+        DEMO_SAMPLE_FILES.map(async (fileName) => {
+          const response = await fetch(`/sample-receipts/${fileName}`);
+          if (!response.ok) {
+            throw new Error(
+              `Failed to load sample receipt "${fileName}" (HTTP ${response.status}).`
+            );
+          }
+          const blob = await response.blob();
+          return new File([blob], fileName, { type: "application/pdf" });
+        })
+      );
+
+      await handleFilesSelected(files);
+    } catch (error: unknown) {
+      setActionNotice(
+        error instanceof Error
+          ? error.message
+          : "Failed to load the demo receipt pack."
+      );
+    } finally {
+      setIsLoadingDemoPack(false);
+    }
   };
 
   const handleSaveInspectedReceipt = async (
@@ -649,6 +685,7 @@ export default function Home() {
   const handleClearAllReceipts = () => {
     setReceipts([]);
     setInspectedReceiptId(null);
+    setActionNotice(null);
   };
 
   const inspectedReceipt = useMemo(
@@ -749,11 +786,18 @@ export default function Home() {
             {/* Load Demo Pack */}
             <button
               type="button"
-              onClick={() => triggerPlaceholderAction("Load Demo Pack")}
-              className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-sm font-medium text-emerald-800 transition hover:border-emerald-300 hover:bg-emerald-100"
+              onClick={() => void handleLoadDemoPack()}
+              disabled={isLoadingDemoPack || processingCount > 0}
+              className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-sm font-medium text-emerald-800 transition hover:border-emerald-300 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              <Sparkles className="h-4 w-4 text-emerald-600" />
-              <span className="hidden sm:inline">Load Demo Pack</span>
+              {isLoadingDemoPack ? (
+                <Loader2 className="h-4 w-4 animate-spin text-emerald-600" />
+              ) : (
+                <Sparkles className="h-4 w-4 text-emerald-600" />
+              )}
+              <span className="hidden sm:inline">
+                {isLoadingDemoPack ? "Loading Demo..." : "Load Demo Pack"}
+              </span>
             </button>
 
             {/* Export CSV */}
@@ -958,10 +1002,13 @@ export default function Home() {
               <ReceiptUploadZone
                 targetCurrency={targetCurrency}
                 processingCount={processingCount}
-                onFilesSelected={handleFilesSelected}
-                onDemoPackClick={() =>
-                  triggerPlaceholderAction("Load Demo Pack")
-                }
+                isLoadingDemoPack={isLoadingDemoPack}
+                onFilesSelected={(files) => {
+                  void handleFilesSelected(files);
+                }}
+                onDemoPackClick={() => {
+                  void handleLoadDemoPack();
+                }}
               />
 
               <ReceiptsTable

@@ -2,41 +2,61 @@
 
 **AI-powered multi-currency receipt-to-expense-report intelligence.**
 
-LedgerLens turns messy piles of international receipts and PDF invoices—across any language and currency—into clean, audit-ready expense reports normalized to your reporting currency using verified historical exchange rates.
+LedgerLens turns messy piles of international receipts and PDF invoices—across any language and currency—into clean, audit-ready expense reports normalized to your target currency using real historical exchange rates.
 
 ---
 
-## The Problem
+## Live App & Demo Video
 
-Travelers, remote teams, and finance ops spend hours manually transcribing paper receipts, decoding foreign languages, guessing exchange rates from the transaction date, and catching duplicate or non-compliant expenses. General-purpose AI tools often hallucinate blurry totals or invent outdated exchange rates.
-
-**LedgerLens solves this by separating multimodal extraction from deterministic financial math:**
-- **Gemini 2.5 Flash** extracts structured receipt fields with per-field confidence scores and strict anti-hallucination guardrails.
-- **TypeScript + Frankfurter API** fetches real historical ECB exchange rates for each receipt's exact date and performs all currency arithmetic strictly in code.
+- **Live Deployed App**: `[Add Vercel URL here]`
+- **Demo Video**: `[Add Demo Video URL here]`
 
 ---
 
-## Core Features & Guardrails
+## Sample Receipts for Testing
 
-- **Multi-Format Batch Upload**: Drag-and-drop multiple `JPG`, `PNG`, `WEBP`, and `PDF` receipts simultaneously with live per-file extraction status and browser-side SHA-256 hashing (`crypto.subtle.digest`).
-- **Strict Anti-Hallucination Extraction**: Uses Gemini 2.5 Flash with `responseMimeType: "application/json"` and a strict `responseSchema`. Every core field (`merchant`, `date`, `total`, `tax`, `currency`, `category`) returns `{ value, confidence }`. Blurry, cropped, or missing fields are returned as `null` with `"low"` confidence—**numbers and text are never invented**.
-- **Real Historical FX Conversion (Never via LLM)**: Queries the free [Frankfurter API](https://api.frankfurter.dev/) for the receipt's exact transaction date (with automatic fallback to `latest` and in-memory caching). All multiplication and rounding happen strictly in TypeScript, with full rate provenance tooltips (`1 {from} = {rate} {to} on {rateDate} via Frankfurter API`).
-- **Instant Currency Switching**: Change the target reporting currency (`USD`, `EUR`, `INR`, `GBP`, `JPY`, `CAD`, `AUD`) at any time to automatically recalculate every receipt in code.
-- **SaaS Expense Workspace**: 4-tab layout (`Receipts`, `Analytics`, `Split Costs`, `Policy Rules`), live KPI summary bar, collapsible `Ask AI` drawer, and resilient `localStorage` persistence.
+Judges can test LedgerLens in **one click** by pressing **"Load Demo Pack"** in the top header (which loads all 5 synthetic PDFs below through the live SHA-256, Gemini 2.5 Flash extraction, Frankfurter FX, and flagging pipeline), or by uploading any of the files manually from [`public/sample-receipts/`](./public/sample-receipts/). Use **"Clear All"** in the ledger toolbar to reset the workspace cleanly between tests.
 
----
+| Sample File | Merchant & Details | What It Tests |
+| --- | --- | --- |
+| `01-tokyo-cafe-jpy.pdf` | **カフェ東京 / Cafe Tokyo** — `2026-11-12`, `¥2,450 JPY` (Matcha Latte `¥650`, Ramen Set `¥1,600`, Tax `¥200`) | Multi-language (Japanese + English) multimodal OCR & historical `JPY` FX conversion |
+| `02-berlin-hotel-eur.pdf` | **Hotel Mitte Berlin GmbH** — `2026-11-14`, `€185.00 EUR` (Übernachtung `€165.00`, Frühstück `€20.00`, inkl. MwSt `€12.10`) | German-language PDF extraction, VAT-inclusive math verification, & `EUR` FX conversion |
+| `03-nyc-bistro-usd-alcohol.pdf` | **SoHo Bistro & Bar** — `2026-11-15`, `$94.50 USD` (Salmon, Craft Beer, House Wine, Pasta + Tax `$8.00`) | Live Policy Rules engine: triggers both **Alcohol restriction** and **Meal limit (`$75`)** flags |
+| `04-berlin-hotel-eur-duplicate.pdf` | Exact byte-for-byte copy of `02-berlin-hotel-eur.pdf` | Deterministic **SHA-256 + metadata duplicate detection** (`Duplicate` error flag) |
+| `05-unreadable-cropped.pdf` | Heavily cropped/damaged scan (`...TRADING CO...`, `[cut off]`, `[illegible]`) | Anti-hallucination guardrail: sets `isUnreadable: true`, `null` fields, and `Low — Verify` confidence instead of guessing |
 
-## Tech Stack
-
-- **Framework**: Next.js (App Router), React, TypeScript
-- **Styling & Icons**: Tailwind CSS, `lucide-react`
-- **Multimodal AI**: Google Gemini 2.5 Flash via `@google/genai`
-- **Historical FX**: [Frankfurter API](https://api.frankfurter.dev/) (European Central Bank reference rates)
-- **Charts & Reporting (installed for upcoming tabs)**: `recharts`, `jspdf`, `jspdf-autotable`
+*(All sample receipts are 100% synthetic and reproducible via `node scripts/generate-samples.mjs`.)*
 
 ---
 
-## Local Setup
+## How LedgerLens Meets Every Requirement & Bonus Feature
+
+### Core Requirements (7 / 7)
+- [x] **1. Multi-Format Batch Upload**: Drag-and-drop or multi-select `JPG`, `PNG`, `WEBP`, and `PDF` files with live per-file extraction progress and `localStorage` persistence.
+- [x] **2. Structured Multimodal Extraction**: Gemini 2.5 Flash extracts `merchant`, `date`, `total`, `tax`, `currency`, `category`, `language`, `lineItems`, `containsAlcohol`, and `isUnreadable` in strict JSON schema format across languages.
+- [x] **3. Real Historical Multi-Currency Conversion**: Converts every receipt to the user's selected reporting currency (`USD`, `EUR`, `INR`, `GBP`, `JPY`, `CAD`, `AUD`) via the Frankfurter API with live hover provenance tooltips (`1 {from} = {rate} {to} on {rateDate} via Frankfurter API`) and instant recalculation when switching currencies.
+- [x] **4. Automated Audit & Flagging Engine**: Deterministic TypeScript checks for **Unreadable** documents, **Duplicates** (SHA-256 hash + fuzzy merchant/date/total match), **Missing Fields**, **Line-Item Math Mismatches**, and **Policy Violations**, plus quick table filters (`All`, `Flagged Only`, `Clean`).
+- [x] **5. Split-View Receipt Inspector & Manual Verification**: Side-by-side original document viewer (zoomable image / embedded PDF) paired with per-field confidence badges (`High`, `Medium`, `Low — Verify`) and live editing that recalculates FX and re-evaluates flags immediately.
+- [x] **6. Grounded Spending Q&A with Clickable Citations**: Collapsible `Ask AI` drawer backed by `/api/chat` that answers natural-language spending questions strictly from extracted receipt data and attaches clickable citation pills opening the exact source receipt in the inspector.
+- [x] **7. Executive CSV & PDF Report Exports**: One-click `Export CSV` (RFC-escaped with `TOTAL` row) and `Export PDF` (landscape executive summary with KPI cards, FX provenance table, audit flags, and bold `GRAND TOTAL` footer).
+
+### Bonus Features Implemented (3 / 3)
+- [x] **Live Policy Rules Engine**: Configurable `Max Meal Amount`, `Max Single Expense`, and `Block Alcohol Line Items` rules persisted in `localStorage` that re-evaluate all receipts instantly.
+- [x] **Interactive Analytics Charts**: Live-updating Recharts visualizations for **Spending by Category** (donut chart + breakdown) and **Spending by Week** (Monday-grouped bar chart) in the selected reporting currency.
+- [x] **Cost Splitter ("Who Owes Whom")**: Participant manager, inline per-receipt payer assignment, exact cent-level net balances, and a greedy **minimal-transfer settlement plan**.
+
+---
+
+## Guardrails & Architecture
+
+- **No Invented Numbers (Anti-Hallucination)**: `/api/extract` runs Gemini 2.5 Flash at `temperature: 0` with `responseMimeType: "application/json"` and a strict `responseSchema`. Every core field returns `{ value, confidence }`. Blurry, cropped, or missing values must return `null` with `"low"` confidence, and unreadable documents set `isUnreadable: true`.
+- **Deterministic Financial Math & Real FX in Code**: All exchange rates are fetched from the [Frankfurter API](https://api.frankfurter.dev/) (European Central Bank historical reference rates by receipt date, falling back to `latest`, cached in memory in `src/lib/currency.ts`). Every multiplication, rounding (`Math.round(amount * rate * 100) / 100`), grand total, and cost-split settlement is computed strictly in TypeScript—never by an LLM.
+- **Dual-Layer Duplicate Detection**: Every uploaded file is hashed client-side with Web Crypto SHA-256 (`crypto.subtle.digest`) to catch exact re-uploads, paired with normalized `(merchant, date, total ± 0.01)` matching in `src/lib/flags.ts` to catch re-photographed duplicates.
+- **Grounded Chat Citations**: `/api/chat` sends lightweight receipt summaries (excluding base64 payloads), enforces strict JSON `{ answer, citedReceiptIds }`, and validates returned IDs server-side before rendering clickable citation pills.
+
+---
+
+## Setup & Run Locally
 
 1. **Install dependencies**
 
@@ -52,15 +72,21 @@ Travelers, remote teams, and finance ops spend hours manually transcribing paper
    GEMINI_API_KEY=your_gemini_api_key_here
    ```
 
-3. **Run the development server**
+3. **Start the development server**
 
    ```bash
    npm run dev
    ```
 
-   Open [http://localhost:3000](http://localhost:3000) in your browser.
+   Open [http://localhost:3000](http://localhost:3000) in your browser and click **"Load Demo Pack"** to try all 5 synthetic receipts immediately.
 
-4. **Production build check**
+4. **Regenerate sample receipts (optional)**
+
+   ```bash
+   node scripts/generate-samples.mjs
+   ```
+
+5. **Lint & production build**
 
    ```bash
    npm run lint
@@ -69,7 +95,9 @@ Travelers, remote teams, and finance ops spend hours manually transcribing paper
 
 ---
 
-## AI & Tools Disclosure
+## AI & Open-Source Disclosure
 
-- **Gemini 2.5 Flash (`@google/genai`)**: Used at runtime in `/api/extract` for multimodal OCR, multilingual receipt understanding, structured JSON extraction, and confidence scoring under strict schema and no-hallucination prompt guardrails. All currency conversion and arithmetic are executed deterministically in TypeScript using the Frankfurter API rather than an LLM.
-- **Antigravity**: Used as the AI coding assistant during hackathon development to scaffold the Next.js application, TypeScript interfaces, API routes, and UI components.
+- **Google Gemini 2.5 Flash (`@google/genai`)**: Used at runtime in `/api/extract` for multimodal OCR and structured receipt field extraction, and in `/api/chat` for grounded natural-language spending Q&A with receipt citations. All exchange rates, currency conversions, flagging rules, totals, and settlement transfers are executed deterministically in TypeScript.
+- **Frankfurter API**: Open-source currency conversion API backed by European Central Bank historical reference rates.
+- **Open-Source Frameworks & Libraries**: Next.js (App Router), React, TypeScript, Tailwind CSS, Recharts, jsPDF, `jspdf-autotable`, and `lucide-react`.
+- **AI Coding Assistant**: **Antigravity** was used during hackathon development to assist with scaffolding, API implementation, UI components, and verification.
