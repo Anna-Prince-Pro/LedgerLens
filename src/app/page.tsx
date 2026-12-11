@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   BarChart3,
   Bot,
+  CheckCircle2,
   Download,
   FileSpreadsheet,
   Globe,
@@ -31,13 +32,22 @@ import {
   getSupportedMimeType,
   readFileAsDataUrl,
 } from "@/lib/files";
+import { evaluateReceiptFlags } from "@/lib/flags";
 import { ReceiptUploadZone } from "@/components/ReceiptUploadZone";
 import { ReceiptsTable } from "@/components/ReceiptsTable";
+import { ReceiptInspector } from "@/components/ReceiptInspector";
 
 const STORAGE_KEYS = {
   receipts: "ledgerlens:receipts:v1",
   targetCurrency: "ledgerlens:targetCurrency:v1",
+  policyRules: "ledgerlens:policyRules:v1",
 } as const;
+
+const DEFAULT_POLICY_RULES: PolicyRule = {
+  maxMealAmount: 75,
+  blockAlcohol: true,
+  maxSingleExpense: 500,
+};
 
 const CURRENCIES: { code: SupportedCurrency; symbol: string; label: string }[] =
   [
@@ -121,7 +131,6 @@ function saveReceiptsSafely(receipts: Receipt[]): void {
   try {
     localStorage.setItem(STORAGE_KEYS.receipts, JSON.stringify(receipts));
   } catch {
-    // Fallback when large base64 data URLs exceed localStorage quota: persist metadata without raw payloads
     try {
       const compact = receipts.map((r) => ({ ...r, fileDataUrl: "" }));
       localStorage.setItem(STORAGE_KEYS.receipts, JSON.stringify(compact));
@@ -137,12 +146,12 @@ export default function Home() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("receipts");
   const [isAiDrawerOpen, setIsAiDrawerOpen] = useState<boolean>(true);
   const [receipts, setReceipts] = useState<Receipt[]>([]);
+  const [inspectedReceiptId, setInspectedReceiptId] = useState<string | null>(
+    null
+  );
   const [isRecalculatingFx, setIsRecalculatingFx] = useState<boolean>(false);
-  const [policyRules, setPolicyRules] = useState<PolicyRule>({
-    maxMealAmount: 75,
-    blockAlcohol: true,
-    maxSingleExpense: 500,
-  });
+  const [policyRules, setPolicyRules] =
+    useState<PolicyRule>(DEFAULT_POLICY_RULES);
   const [messages, setMessages] = useState<ChatMessage[]>(INITIAL_MESSAGES);
   const [chatInput, setChatInput] = useState<string>("");
   const [actionNotice, setActionNotice] = useState<string | null>(null);
@@ -150,6 +159,7 @@ export default function Home() {
   const hasHydratedRef = useRef(false);
   const targetCurrencyRef = useRef<SupportedCurrency>(targetCurrency);
   const receiptsRef = useRef<Receipt[]>(receipts);
+  const policyRulesRef = useRef<PolicyRule>(policyRules);
   const fxSequenceRef = useRef<number>(0);
 
   useEffect(() => {
@@ -160,14 +170,49 @@ export default function Home() {
     receiptsRef.current = receipts;
   }, [receipts]);
 
+  useEffect(() => {
+    policyRulesRef.current = policyRules;
+  }, [policyRules]);
+
   // Hydrate persisted state from localStorage on mount
   useEffect(() => {
     try {
+      let hydratedCurrency: SupportedCurrency = "USD";
       const savedCurrency = localStorage.getItem(STORAGE_KEYS.targetCurrency);
       if (savedCurrency && VALID_CURRENCY_SET.has(savedCurrency)) {
-        const validCurrency = savedCurrency as SupportedCurrency;
-        targetCurrencyRef.current = validCurrency;
-        setTargetCurrency(validCurrency);
+        hydratedCurrency = savedCurrency as SupportedCurrency;
+        targetCurrencyRef.current = hydratedCurrency;
+        setTargetCurrency(hydratedCurrency);
+      }
+
+      let hydratedPolicy: PolicyRule = DEFAULT_POLICY_RULES;
+      const savedPolicyRaw = localStorage.getItem(STORAGE_KEYS.policyRules);
+      if (savedPolicyRaw) {
+        const parsedPolicy = JSON.parse(savedPolicyRaw) as Partial<PolicyRule>;
+        if (parsedPolicy && typeof parsedPolicy === "object") {
+          hydratedPolicy = {
+            maxMealAmount:
+              typeof parsedPolicy.maxMealAmount === "number" &&
+              Number.isFinite(parsedPolicy.maxMealAmount)
+                ? parsedPolicy.maxMealAmount
+                : parsedPolicy.maxMealAmount === null
+                ? null
+                : DEFAULT_POLICY_RULES.maxMealAmount,
+            blockAlcohol:
+              typeof parsedPolicy.blockAlcohol === "boolean"
+                ? parsedPolicy.blockAlcohol
+                : DEFAULT_POLICY_RULES.blockAlcohol,
+            maxSingleExpense:
+              typeof parsedPolicy.maxSingleExpense === "number" &&
+              Number.isFinite(parsedPolicy.maxSingleExpense)
+                ? parsedPolicy.maxSingleExpense
+                : parsedPolicy.maxSingleExpense === null
+                ? null
+                : DEFAULT_POLICY_RULES.maxSingleExpense,
+          };
+          policyRulesRef.current = hydratedPolicy;
+          setPolicyRules(hydratedPolicy);
+        }
       }
 
       const savedReceiptsRaw = localStorage.getItem(STORAGE_KEYS.receipts);
@@ -179,12 +224,18 @@ export default function Home() {
               ? {
                   ...r,
                   status: "error" as const,
-                  notes: "Extraction interrupted before completion. Please re-upload.",
+                  notes:
+                    "Extraction interrupted before completion. Please re-upload.",
                 }
               : r
           );
-          receiptsRef.current = normalized;
-          setReceipts(normalized);
+          const evaluated = evaluateReceiptFlags(
+            normalized,
+            hydratedPolicy,
+            hydratedCurrency
+          );
+          receiptsRef.current = evaluated;
+          setReceipts(evaluated);
         }
       }
     } catch {
@@ -210,6 +261,19 @@ export default function Home() {
     }
   }, [targetCurrency]);
 
+  // Persist policyRules whenever they change after hydration
+  useEffect(() => {
+    if (!hasHydratedRef.current) return;
+    try {
+      localStorage.setItem(
+        STORAGE_KEYS.policyRules,
+        JSON.stringify(policyRules)
+      );
+    } catch {
+      // Ignore storage errors gracefully
+    }
+  }, [policyRules]);
+
   const currencySymbol =
     CURRENCIES.find((c) => c.code === targetCurrency)?.symbol ?? "$";
 
@@ -228,7 +292,12 @@ export default function Home() {
         r.currency.value !== null
     );
 
-    if (convertible.length === 0) return;
+    if (convertible.length === 0) {
+      setReceipts((prev) =>
+        evaluateReceiptFlags(prev, policyRulesRef.current, nextCurrency)
+      );
+      return;
+    }
 
     const seq = ++fxSequenceRef.current;
     setIsRecalculatingFx(true);
@@ -266,15 +335,19 @@ export default function Home() {
       })
     );
 
-    // Ignore stale FX runs if the user switched currency again
     if (fxSequenceRef.current !== seq) return;
 
-    setReceipts((prev) =>
-      prev.map((r) => {
-        const updated = updates.get(r.id);
-        return updated ? { ...r, ...updated } : r;
-      })
-    );
+    setReceipts((prev) => {
+      const updated = prev.map((r) => {
+        const fx = updates.get(r.id);
+        return fx ? { ...r, ...fx } : r;
+      });
+      return evaluateReceiptFlags(
+        updated,
+        policyRulesRef.current,
+        nextCurrency
+      );
+    });
     setIsRecalculatingFx(false);
   };
 
@@ -282,6 +355,15 @@ export default function Home() {
     setTargetCurrency(nextCurrency);
     targetCurrencyRef.current = nextCurrency;
     void recalculateAllReceiptsForCurrency(nextCurrency);
+  };
+
+  const handlePolicyChange = (updater: (prev: PolicyRule) => PolicyRule) => {
+    const nextPolicy = updater(policyRulesRef.current);
+    policyRulesRef.current = nextPolicy;
+    setPolicyRules(nextPolicy);
+    setReceipts((prev) =>
+      evaluateReceiptFlags(prev, nextPolicy, targetCurrencyRef.current)
+    );
   };
 
   const processSingleFile = async (file: File) => {
@@ -374,12 +456,12 @@ export default function Home() {
         }
       }
 
-      setReceipts((prev) =>
-        prev.map((item) =>
+      setReceipts((prev) => {
+        const merged = prev.map((item) =>
           item.id === id
             ? {
                 ...item,
-                status: "ready",
+                status: "ready" as const,
                 isUnreadable: payload.isUnreadable,
                 merchant: payload.merchant,
                 date: payload.date,
@@ -396,8 +478,13 @@ export default function Home() {
                 notes: fxNote,
               }
             : item
-        )
-      );
+        );
+        return evaluateReceiptFlags(
+          merged,
+          policyRulesRef.current,
+          targetCurrencyRef.current
+        );
+      });
     } catch (error: unknown) {
       const errorMessage =
         error instanceof Error
@@ -424,12 +511,77 @@ export default function Home() {
     });
   };
 
+  const handleSaveInspectedReceipt = async (
+    updatedReceipt: Receipt,
+    needsFxRecalc: boolean
+  ) => {
+    let finalReceipt = updatedReceipt;
+
+    if (needsFxRecalc) {
+      if (
+        updatedReceipt.total.value !== null &&
+        updatedReceipt.currency.value
+      ) {
+        try {
+          const fx = await convertCurrency(
+            updatedReceipt.total.value,
+            updatedReceipt.currency.value,
+            targetCurrencyRef.current,
+            updatedReceipt.date.value
+          );
+          finalReceipt = {
+            ...updatedReceipt,
+            convertedTotal: fx.convertedAmount,
+            exchangeRate: fx.rate,
+            exchangeRateDate: fx.rateDate,
+          };
+        } catch {
+          finalReceipt = {
+            ...updatedReceipt,
+            convertedTotal: null,
+            exchangeRate: null,
+            exchangeRateDate: null,
+          };
+        }
+      } else {
+        finalReceipt = {
+          ...updatedReceipt,
+          convertedTotal: null,
+          exchangeRate: null,
+          exchangeRateDate: null,
+        };
+      }
+    }
+
+    setReceipts((prev) => {
+      const next = prev.map((r) =>
+        r.id === finalReceipt.id ? finalReceipt : r
+      );
+      return evaluateReceiptFlags(
+        next,
+        policyRulesRef.current,
+        targetCurrencyRef.current
+      );
+    });
+  };
+
   const handleRemoveReceipt = (id: string) => {
-    setReceipts((prev) => prev.filter((r) => r.id !== id));
+    setReceipts((prev) => {
+      const remaining = prev.filter((r) => r.id !== id);
+      return evaluateReceiptFlags(
+        remaining,
+        policyRulesRef.current,
+        targetCurrencyRef.current
+      );
+    });
+    if (inspectedReceiptId === id) {
+      setInspectedReceiptId(null);
+    }
   };
 
   const handleClearAllReceipts = () => {
     setReceipts([]);
+    setInspectedReceiptId(null);
   };
 
   const handleSendMessage = (e: FormEvent) => {
@@ -452,6 +604,11 @@ export default function Home() {
     setChatInput("");
   };
 
+  const inspectedReceipt = useMemo(
+    () => receipts.find((r) => r.id === inspectedReceiptId) ?? null,
+    [receipts, inspectedReceiptId]
+  );
+
   const processingCount = useMemo(
     () => receipts.filter((r) => r.status === "processing").length,
     [receipts]
@@ -472,6 +629,14 @@ export default function Home() {
 
   const flaggedCount = useMemo(
     () => receipts.filter((r) => r.flags.length > 0).length,
+    [receipts]
+  );
+
+  const policyViolationReceiptCount = useMemo(
+    () =>
+      receipts.filter((r) =>
+        r.flags.some((f) => f.type === "policy_violation")
+      ).length,
     [receipts]
   );
 
@@ -623,6 +788,11 @@ export default function Home() {
                         {receipts.length}
                       </span>
                     )}
+                    {tab.id === "policy" && policyViolationReceiptCount > 0 && (
+                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800">
+                        {policyViolationReceiptCount}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -695,15 +865,25 @@ export default function Home() {
                 Flagged Count
               </p>
               <div className="mt-2 flex items-center gap-2">
-                <p className="font-mono text-2xl font-bold text-slate-900">
+                <p
+                  className={`font-mono text-2xl font-bold ${
+                    flaggedCount > 0 ? "text-rose-600" : "text-slate-900"
+                  }`}
+                >
                   {flaggedCount}
                 </p>
-                {flaggedCount > 0 && (
+                {flaggedCount > 0 ? (
                   <AlertTriangle className="h-5 w-5 text-amber-500" />
+                ) : (
+                  readyCount > 0 && (
+                    <CheckCircle2 className="h-5 w-5 text-emerald-500" />
+                  )
                 )}
               </div>
               <p className="mt-1 text-xs text-slate-500">
-                Duplicates, math &amp; policy checks
+                {flaggedCount > 0
+                  ? `${policyViolationReceiptCount} with policy alerts`
+                  : "Duplicates, math & policy checks"}
               </p>
             </div>
 
@@ -742,6 +922,7 @@ export default function Home() {
                 targetCurrency={targetCurrency}
                 currencySymbol={currencySymbol}
                 isRecalculatingFx={isRecalculatingFx}
+                onInspectReceipt={(r) => setInspectedReceiptId(r.id)}
                 onRemoveReceipt={handleRemoveReceipt}
                 onClearAll={handleClearAllReceipts}
               />
@@ -808,18 +989,42 @@ export default function Home() {
           )}
 
           {activeTab === "policy" && (
-            <section className="max-w-2xl rounded-xl border border-slate-200 bg-white p-6 shadow-2xs">
-              <div className="border-b border-slate-200 pb-4">
-                <h2 className="text-base font-semibold text-slate-900">
-                  Automated Policy Guardrails
-                </h2>
-                <p className="mt-1 text-xs text-slate-500">
-                  Receipts exceeding these thresholds are automatically flagged
-                  for review in {targetCurrency}.
-                </p>
+            <section className="max-w-2xl space-y-5 rounded-xl border border-slate-200 bg-white p-6 shadow-2xs">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-4">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900">
+                    Live Automated Policy Guardrails
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Changes immediately re-evaluate all receipts in{" "}
+                    <span className="font-semibold text-slate-700">
+                      {targetCurrency}
+                    </span>{" "}
+                    and persist automatically.
+                  </p>
+                </div>
+
+                {policyViolationReceiptCount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("receipts")}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800 transition hover:bg-amber-100"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    {policyViolationReceiptCount}{" "}
+                    {policyViolationReceiptCount === 1
+                      ? "receipt flagged"
+                      : "receipts flagged"}
+                  </button>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    All receipts compliant
+                  </span>
+                )}
               </div>
 
-              <div className="mt-6 space-y-5">
+              <div className="space-y-5">
                 <div>
                   <label
                     htmlFor="max-meal"
@@ -827,19 +1032,23 @@ export default function Home() {
                   >
                     Max Meal Amount ({targetCurrency})
                   </label>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Leave blank to disable meal limits.
+                  </p>
                   <input
                     id="max-meal"
                     type="number"
                     min={0}
+                    step="1"
                     value={policyRules.maxMealAmount ?? ""}
-                    onChange={(e) =>
-                      setPolicyRules((prev) => ({
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      handlePolicyChange((prev) => ({
                         ...prev,
-                        maxMealAmount:
-                          e.target.value === "" ? null : Number(e.target.value),
-                      }))
-                    }
-                    className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+                        maxMealAmount: val === "" ? null : Number(val),
+                      }));
+                    }}
+                    className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
                   />
                 </div>
 
@@ -850,19 +1059,23 @@ export default function Home() {
                   >
                     Max Single Expense ({targetCurrency})
                   </label>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Leave blank to disable the single-expense ceiling.
+                  </p>
                   <input
                     id="max-single"
                     type="number"
                     min={0}
+                    step="1"
                     value={policyRules.maxSingleExpense ?? ""}
-                    onChange={(e) =>
-                      setPolicyRules((prev) => ({
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      handlePolicyChange((prev) => ({
                         ...prev,
-                        maxSingleExpense:
-                          e.target.value === "" ? null : Number(e.target.value),
-                      }))
-                    }
-                    className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+                        maxSingleExpense: val === "" ? null : Number(val),
+                      }));
+                    }}
+                    className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
                   />
                 </div>
 
@@ -872,18 +1085,20 @@ export default function Home() {
                       Block Alcohol Line Items
                     </span>
                     <span className="block text-xs text-slate-500">
-                      Flag receipts containing beer, wine, cocktails, or spirits
+                      Flag receipts containing beer, wine, whiskey, vodka,
+                      cocktails, liquor, champagne, or bar charges
                     </span>
                   </div>
                   <input
                     type="checkbox"
                     checked={policyRules.blockAlcohol}
-                    onChange={(e) =>
-                      setPolicyRules((prev) => ({
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      handlePolicyChange((prev) => ({
                         ...prev,
-                        blockAlcohol: e.target.checked,
-                      }))
-                    }
+                        blockAlcohol: checked,
+                      }));
+                    }}
                     className="h-4 w-4 accent-emerald-600"
                   />
                 </label>
@@ -992,6 +1207,19 @@ export default function Home() {
           </aside>
         )}
       </div>
+
+      {/* Split-View Receipt Inspector Modal */}
+      {inspectedReceipt && (
+        <ReceiptInspector
+          key={inspectedReceipt.id}
+          receipt={inspectedReceipt}
+          targetCurrency={targetCurrency}
+          currencySymbol={currencySymbol}
+          onClose={() => setInspectedReceiptId(null)}
+          onSave={handleSaveInspectedReceipt}
+          onDelete={handleRemoveReceipt}
+        />
+      )}
     </div>
   );
 }
