@@ -1,10 +1,9 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   BarChart3,
-  Bot,
   CheckCircle2,
   Download,
   FileSpreadsheet,
@@ -13,13 +12,11 @@ import {
   PanelRightOpen,
   ReceiptText,
   ScanLine,
-  Send,
   ShieldCheck,
   Sparkles,
   Users,
 } from "lucide-react";
 import type {
-  ChatMessage,
   ExtractionResponse,
   PolicyRule,
   Receipt,
@@ -33,14 +30,19 @@ import {
   readFileAsDataUrl,
 } from "@/lib/files";
 import { evaluateReceiptFlags } from "@/lib/flags";
+import { exportReceiptsToCSV, exportReceiptsToPDF } from "@/lib/export";
 import { ReceiptUploadZone } from "@/components/ReceiptUploadZone";
 import { ReceiptsTable } from "@/components/ReceiptsTable";
 import { ReceiptInspector } from "@/components/ReceiptInspector";
+import { ChatDrawer } from "@/components/ChatDrawer";
+import { AnalyticsTab } from "@/components/AnalyticsTab";
+import { SplitCostsTab } from "@/components/SplitCostsTab";
 
 const STORAGE_KEYS = {
   receipts: "ledgerlens:receipts:v1",
   targetCurrency: "ledgerlens:targetCurrency:v1",
   policyRules: "ledgerlens:policyRules:v1",
+  participants: "ledgerlens:participants:v1",
 } as const;
 
 const DEFAULT_POLICY_RULES: PolicyRule = {
@@ -48,6 +50,8 @@ const DEFAULT_POLICY_RULES: PolicyRule = {
   blockAlcohol: true,
   maxSingleExpense: 500,
 };
+
+const DEFAULT_PARTICIPANTS = ["Me"];
 
 const CURRENCIES: { code: SupportedCurrency; symbol: string; label: string }[] =
   [
@@ -71,21 +75,6 @@ const TABS: {
   { id: "analytics", label: "Analytics", icon: BarChart3 },
   { id: "split", label: "Split Costs", icon: Users },
   { id: "policy", label: "Policy Rules", icon: ShieldCheck },
-];
-
-const SUGGESTED_PROMPTS = [
-  "Summarize total spend by category",
-  "List any policy violations or flags",
-  "Who owes whom in the trip split?",
-];
-
-const INITIAL_MESSAGES: ChatMessage[] = [
-  {
-    id: "welcome-1",
-    role: "assistant",
-    content:
-      "Welcome to LedgerLens AI. Upload receipts or load the demo pack to ask questions about totals, multi-currency conversions, policy flags, and cost splits.",
-  },
 ];
 
 function createProcessingReceipt(params: {
@@ -146,14 +135,14 @@ export default function Home() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("receipts");
   const [isAiDrawerOpen, setIsAiDrawerOpen] = useState<boolean>(true);
   const [receipts, setReceipts] = useState<Receipt[]>([]);
+  const [participants, setParticipants] =
+    useState<string[]>(DEFAULT_PARTICIPANTS);
   const [inspectedReceiptId, setInspectedReceiptId] = useState<string | null>(
     null
   );
   const [isRecalculatingFx, setIsRecalculatingFx] = useState<boolean>(false);
   const [policyRules, setPolicyRules] =
     useState<PolicyRule>(DEFAULT_POLICY_RULES);
-  const [messages, setMessages] = useState<ChatMessage[]>(INITIAL_MESSAGES);
-  const [chatInput, setChatInput] = useState<string>("");
   const [actionNotice, setActionNotice] = useState<string | null>(null);
 
   const hasHydratedRef = useRef(false);
@@ -212,6 +201,22 @@ export default function Home() {
           };
           policyRulesRef.current = hydratedPolicy;
           setPolicyRules(hydratedPolicy);
+        }
+      }
+
+      const savedParticipantsRaw = localStorage.getItem(
+        STORAGE_KEYS.participants
+      );
+      if (savedParticipantsRaw) {
+        const parsedParticipants = JSON.parse(savedParticipantsRaw) as unknown;
+        if (Array.isArray(parsedParticipants)) {
+          const cleaned = parsedParticipants
+            .filter((p): p is string => typeof p === "string")
+            .map((p) => p.trim())
+            .filter(Boolean);
+          if (cleaned.length > 0) {
+            setParticipants(Array.from(new Set(cleaned)));
+          }
         }
       }
 
@@ -274,11 +279,46 @@ export default function Home() {
     }
   }, [policyRules]);
 
+  // Persist participants whenever they change after hydration
+  useEffect(() => {
+    if (!hasHydratedRef.current) return;
+    try {
+      localStorage.setItem(
+        STORAGE_KEYS.participants,
+        JSON.stringify(participants)
+      );
+    } catch {
+      // Ignore storage errors gracefully
+    }
+  }, [participants]);
+
   const currencySymbol =
     CURRENCIES.find((c) => c.code === targetCurrency)?.symbol ?? "$";
 
   const triggerPlaceholderAction = (label: string) => {
     setActionNotice(`${label} will be wired in the next step.`);
+  };
+
+  const handleExportCSV = () => {
+    const ok = exportReceiptsToCSV(receipts, targetCurrency);
+    if (!ok) {
+      setActionNotice(
+        "Upload at least one processed receipt before exporting CSV."
+      );
+    } else {
+      setActionNotice(null);
+    }
+  };
+
+  const handleExportPDF = () => {
+    const ok = exportReceiptsToPDF(receipts, targetCurrency);
+    if (!ok) {
+      setActionNotice(
+        "Upload at least one processed receipt before exporting PDF."
+      );
+    } else {
+      setActionNotice(null);
+    }
   };
 
   const recalculateAllReceiptsForCurrency = async (
@@ -363,6 +403,29 @@ export default function Home() {
     setPolicyRules(nextPolicy);
     setReceipts((prev) =>
       evaluateReceiptFlags(prev, nextPolicy, targetCurrencyRef.current)
+    );
+  };
+
+  const handleAddParticipant = (name: string) => {
+    const cleaned = name.trim();
+    if (!cleaned || cleaned === "Unassigned") return;
+    setParticipants((prev) =>
+      prev.some((p) => p.toLowerCase() === cleaned.toLowerCase())
+        ? prev
+        : [...prev, cleaned]
+    );
+  };
+
+  const handleRemoveParticipant = (name: string) => {
+    setParticipants((prev) => {
+      const next = prev.filter((p) => p !== name);
+      return next.length > 0 ? next : ["Me"];
+    });
+  };
+
+  const handleAssignPayer = (receiptId: string, paidBy: string) => {
+    setReceipts((prev) =>
+      prev.map((r) => (r.id === receiptId ? { ...r, paidBy } : r))
     );
   };
 
@@ -553,6 +616,10 @@ export default function Home() {
       }
     }
 
+    if (finalReceipt.paidBy && finalReceipt.paidBy !== "Unassigned") {
+      handleAddParticipant(finalReceipt.paidBy);
+    }
+
     setReceipts((prev) => {
       const next = prev.map((r) =>
         r.id === finalReceipt.id ? finalReceipt : r
@@ -582,26 +649,6 @@ export default function Home() {
   const handleClearAllReceipts = () => {
     setReceipts([]);
     setInspectedReceiptId(null);
-  };
-
-  const handleSendMessage = (e: FormEvent) => {
-    e.preventDefault();
-    const trimmed = chatInput.trim();
-    if (!trimmed) return;
-
-    const userMessage: ChatMessage = {
-      id: `user-${Date.now()}`,
-      role: "user",
-      content: trimmed,
-    };
-    const replyMessage: ChatMessage = {
-      id: `assistant-${Date.now() + 1}`,
-      role: "assistant",
-      content: `AI expense querying is ready to connect to Gemini. Currently tracking ${receipts.length} receipt(s) in ${targetCurrency}.`,
-    };
-
-    setMessages((prev) => [...prev, userMessage, replyMessage]);
-    setChatInput("");
   };
 
   const inspectedReceipt = useMemo(
@@ -712,7 +759,7 @@ export default function Home() {
             {/* Export CSV */}
             <button
               type="button"
-              onClick={() => triggerPlaceholderAction("Export CSV")}
+              onClick={handleExportCSV}
               className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-700 shadow-2xs transition hover:bg-slate-50 hover:text-slate-900"
             >
               <FileSpreadsheet className="h-4 w-4 text-slate-500" />
@@ -722,7 +769,7 @@ export default function Home() {
             {/* Export PDF */}
             <button
               type="button"
-              onClick={() => triggerPlaceholderAction("Export PDF")}
+              onClick={handleExportPDF}
               className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-sm font-medium text-white shadow-2xs transition hover:bg-slate-800"
             >
               <Download className="h-4 w-4" />
@@ -930,62 +977,23 @@ export default function Home() {
           )}
 
           {activeTab === "analytics" && (
-            <section className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-              <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-2xs">
-                <h2 className="text-base font-semibold text-slate-900">
-                  Spend by Category ({targetCurrency})
-                </h2>
-                <p className="mt-1 text-xs text-slate-500">
-                  Visual breakdown across Meals, Travel, Lodging, and Supplies
-                </p>
-                <div className="mt-6 flex h-64 flex-col items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50 text-center">
-                  <BarChart3 className="h-8 w-8 text-slate-300" />
-                  <p className="mt-2 text-sm font-medium text-slate-600">
-                    Charts will render once analytics are wired
-                  </p>
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-2xs">
-                <h2 className="text-base font-semibold text-slate-900">
-                  Currency &amp; Tax Breakdown
-                </h2>
-                <p className="mt-1 text-xs text-slate-500">
-                  Original currencies, applied FX rates, and recoverable tax
-                </p>
-                <div className="mt-6 flex h-64 flex-col items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50 text-center">
-                  <Globe className="h-8 w-8 text-slate-300" />
-                  <p className="mt-2 text-sm font-medium text-slate-600">
-                    FX insights will appear here
-                  </p>
-                </div>
-              </div>
-            </section>
+            <AnalyticsTab
+              receipts={receipts}
+              targetCurrency={targetCurrency}
+              currencySymbol={currencySymbol}
+            />
           )}
 
           {activeTab === "split" && (
-            <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-2xs">
-              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
-                <div>
-                  <h2 className="text-base font-semibold text-slate-900">
-                    Shared Cost Split &amp; Settlements
-                  </h2>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Automatically calculate net balances and minimal transfers
-                    in {targetCurrency}
-                  </p>
-                </div>
-                <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700">
-                  Zero-friction settlements
-                </span>
-              </div>
-              <div className="mt-6 flex h-64 flex-col items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50 text-center">
-                <Users className="h-8 w-8 text-slate-300" />
-                <p className="mt-2 text-sm font-medium text-slate-600">
-                  Assign payers on receipts to generate a settlement plan
-                </p>
-              </div>
-            </section>
+            <SplitCostsTab
+              receipts={receipts}
+              participants={participants}
+              targetCurrency={targetCurrency}
+              currencySymbol={currencySymbol}
+              onAddParticipant={handleAddParticipant}
+              onRemoveParticipant={handleRemoveParticipant}
+              onAssignPayer={handleAssignPayer}
+            />
           )}
 
           {activeTab === "policy" && (
@@ -1109,102 +1117,13 @@ export default function Home() {
 
         {/* Collapsible Right-Hand Ask AI Chat Drawer */}
         {isAiDrawerOpen && (
-          <aside
-            aria-label="Ask AI chat drawer"
-            className="flex w-full max-w-sm shrink-0 flex-col border-l border-slate-200 bg-white lg:w-96"
-          >
-            {/* Drawer Header */}
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3.5">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
-                  <Bot className="h-4 w-4" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-1.5">
-                    <h2 className="text-sm font-semibold text-slate-900">
-                      Ask AI
-                    </h2>
-                    <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                  </div>
-                  <p className="text-xs text-slate-500">
-                    Grounded in your receipts
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsAiDrawerOpen(false)}
-                aria-label="Collapse Ask AI drawer"
-                className="cursor-pointer rounded-md p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
-              >
-                <PanelRightClose className="h-4 w-4" />
-              </button>
-            </div>
-
-            {/* Messages Thread */}
-            <div className="flex-1 space-y-3 overflow-y-auto p-4">
-              {messages.map((msg) => (
-                <div
-                  key={msg.id}
-                  className={`flex ${
-                    msg.role === "user" ? "justify-end" : "justify-start"
-                  }`}
-                >
-                  <div
-                    className={`max-w-[85%] rounded-xl px-3.5 py-2.5 text-sm leading-relaxed ${
-                      msg.role === "user"
-                        ? "bg-slate-900 text-white"
-                        : "border border-slate-200 bg-slate-50 text-slate-800"
-                    }`}
-                  >
-                    {msg.content}
-                  </div>
-                </div>
-              ))}
-
-              {/* Quick Prompts */}
-              <div className="pt-2">
-                <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                  Suggested questions
-                </p>
-                <div className="flex flex-col gap-1.5">
-                  {SUGGESTED_PROMPTS.map((prompt) => (
-                    <button
-                      key={prompt}
-                      type="button"
-                      onClick={() => setChatInput(prompt)}
-                      className="cursor-pointer rounded-lg border border-slate-200 bg-white px-3 py-2 text-left text-xs font-medium text-slate-700 transition hover:border-emerald-300 hover:bg-emerald-50/50 hover:text-emerald-900"
-                    >
-                      {prompt}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            {/* Chat Input */}
-            <form
-              onSubmit={handleSendMessage}
-              className="border-t border-slate-200 p-3"
-            >
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={chatInput}
-                  onChange={(e) => setChatInput(e.target.value)}
-                  placeholder="Ask about receipts, FX, or splits..."
-                  className="h-10 flex-1 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
-                />
-                <button
-                  type="submit"
-                  aria-label="Send message"
-                  className="inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-emerald-600 text-white transition hover:bg-emerald-700 disabled:opacity-50"
-                >
-                  <Send className="h-4 w-4" />
-                </button>
-              </div>
-            </form>
-          </aside>
+          <ChatDrawer
+            receipts={receipts}
+            targetCurrency={targetCurrency}
+            currencySymbol={currencySymbol}
+            onClose={() => setIsAiDrawerOpen(false)}
+            onInspectReceipt={(id) => setInspectedReceiptId(id)}
+          />
         )}
       </div>
 
