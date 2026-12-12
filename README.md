@@ -8,14 +8,14 @@ LedgerLens turns messy piles of international receipts and PDF invoices—across
 
 ## Live App & Demo Video
 
-- **Live Deployed App**: `[Add Vercel URL here]`
+- **Live Deployed App**: [https://ledger-lens-wheat.vercel.app/](https://ledger-lens-wheat.vercel.app/)
 - **Demo Video**: `[Add Demo Video URL here]`
 
 ---
 
 ## Sample Receipts for Testing
 
-Judges can test LedgerLens in **one click** by pressing **"Load Demo Pack"** in the top header (which loads all 5 synthetic PDFs below through the live SHA-256, Gemini 2.5 Flash extraction, Frankfurter FX, and flagging pipeline), or by uploading any of the files manually from [`public/sample-receipts/`](./public/sample-receipts/). Use **"Clear All"** in the ledger toolbar to reset the workspace cleanly between tests.
+Judges can test LedgerLens in **one click** by pressing **"Load Demo Pack"** in the top header (which loads all 5 synthetic PDFs below through the live SHA-256, Gemini Flash extraction, Frankfurter FX, and flagging pipeline), or by uploading any of the files manually from [`public/sample-receipts/`](./public/sample-receipts/). Use **"Clear All"** in the ledger toolbar to reset the workspace cleanly between tests.
 
 | Sample File | Merchant & Details | What It Tests |
 | --- | --- | --- |
@@ -33,7 +33,7 @@ Judges can test LedgerLens in **one click** by pressing **"Load Demo Pack"** in 
 
 ### Core Requirements (7 / 7)
 - [x] **1. Multi-Format Batch Upload**: Drag-and-drop or multi-select `JPG`, `PNG`, `WEBP`, and `PDF` files with live per-file extraction progress and `localStorage` persistence.
-- [x] **2. Structured Multimodal Extraction**: Gemini 2.5 Flash extracts `merchant`, `date`, `total`, `tax`, `currency`, `category`, `language`, `lineItems`, `containsAlcohol`, and `isUnreadable` in strict JSON schema format across languages.
+- [x] **2. Structured Multimodal Extraction**: Gemini 3.5 Flash Lite (with automatic fallback to Gemini 3.5 Flash) extracts `merchant`, `date`, `total`, `tax`, `currency`, `category`, `language`, `lineItems`, `containsAlcohol`, and `isUnreadable` in strict JSON schema format across languages.
 - [x] **3. Real Historical Multi-Currency Conversion**: Converts every receipt to the user's selected reporting currency (`USD`, `EUR`, `INR`, `GBP`, `JPY`, `CAD`, `AUD`) via the Frankfurter API with live hover provenance tooltips (`1 {from} = {rate} {to} on {rateDate} via Frankfurter API`) and instant recalculation when switching currencies.
 - [x] **4. Automated Audit & Flagging Engine**: Deterministic TypeScript checks for **Unreadable** documents, **Duplicates** (SHA-256 hash + fuzzy merchant/date/total match), **Missing Fields**, **Line-Item Math Mismatches**, and **Policy Violations**, plus quick table filters (`All`, `Flagged Only`, `Clean`).
 - [x] **5. Split-View Receipt Inspector & Manual Verification**: Side-by-side original document viewer (zoomable image / embedded PDF) paired with per-field confidence badges (`High`, `Medium`, `Low — Verify`) and live editing that recalculates FX and re-evaluates flags immediately.
@@ -49,7 +49,7 @@ Judges can test LedgerLens in **one click** by pressing **"Load Demo Pack"** in 
 
 ## Guardrails & Architecture
 
-- **No Invented Numbers (Anti-Hallucination)**: `/api/extract` runs Gemini 2.5 Flash at `temperature: 0` with `responseMimeType: "application/json"` and a strict `responseSchema`. Every core field returns `{ value, confidence }`. Blurry, cropped, or missing values must return `null` with `"low"` confidence, and unreadable documents set `isUnreadable: true`.
+- **No Invented Numbers (Anti-Hallucination)**: `/api/extract` runs Gemini 3.5 Flash Lite (`gemini-3.5-flash` fallback) at `temperature: 0` with `responseMimeType: "application/json"` and a strict `responseSchema`. Every core field returns `{ value, confidence }`. Blurry, cropped, or missing values must return `null` with `"low"` confidence, and unreadable documents set `isUnreadable: true`.
 - **Deterministic Financial Math & Real FX in Code**: All exchange rates are fetched from the [Frankfurter API](https://api.frankfurter.dev/) (European Central Bank historical reference rates by receipt date, falling back to `latest`, cached in memory in `src/lib/currency.ts`). Every multiplication, rounding (`Math.round(amount * rate * 100) / 100`), grand total, and cost-split settlement is computed strictly in TypeScript—never by an LLM.
 - **Dual-Layer Duplicate Detection**: Every uploaded file is hashed client-side with Web Crypto SHA-256 (`crypto.subtle.digest`) to catch exact re-uploads, paired with normalized `(merchant, date, total ± 0.01)` matching in `src/lib/flags.ts` to catch re-photographed duplicates.
 - **Grounded Chat Citations**: `/api/chat` sends lightweight receipt summaries (excluding base64 payloads), enforces strict JSON `{ answer, citedReceiptIds }`, and validates returned IDs server-side before rendering clickable citation pills.
@@ -97,7 +97,7 @@ Judges can test LedgerLens in **one click** by pressing **"Load Demo Pack"** in 
 
 ## AI & Open-Source Disclosure
 
-- **Google Gemini 2.5 Flash (`@google/genai`)**: Used at runtime in `/api/extract` for multimodal OCR and structured receipt field extraction, and in `/api/chat` for grounded natural-language spending Q&A with receipt citations. All exchange rates, currency conversions, flagging rules, totals, and settlement transfers are executed deterministically in TypeScript.
+- **Google Gemini (`@google/genai`, `gemini-3.5-flash-lite` with `gemini-3.5-flash` fallback)**: Used at runtime in `/api/extract` for multimodal OCR and structured receipt field extraction, and in `/api/chat` for grounded natural-language spending Q&A with receipt citations. All exchange rates, currency conversions, flagging rules, totals, and settlement transfers are executed deterministically in TypeScript.
 - **Frankfurter API**: Open-source currency conversion API backed by European Central Bank historical reference rates.
 - **Open-Source Frameworks & Libraries**: Next.js (App Router), React, TypeScript, Tailwind CSS, Recharts, jsPDF, `jspdf-autotable`, and `lucide-react`.
 - **AI Coding Assistant**: **Antigravity** was used during hackathon development to assist with scaffolding, API implementation, UI components, and verification.

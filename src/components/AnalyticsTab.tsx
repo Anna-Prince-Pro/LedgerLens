@@ -179,7 +179,7 @@ export function AnalyticsTab({
         ) : (
           <div className="mt-5 grid grid-cols-1 items-center gap-6 md:grid-cols-12">
             <div className="h-64 md:col-span-6">
-              <ResponsiveContainer width="100%" height="100%">
+              <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                 <PieChart>
                   <Pie
                     data={categoryData}
@@ -274,7 +274,7 @@ export function AnalyticsTab({
           </div>
         ) : (
           <div className="mt-6 h-72">
-            <ResponsiveContainer width="100%" height="100%">
+            <ResponsiveContainer width="100%" height="100%" minWidth={0}>
               <BarChart
                 data={weeklyData}
                 margin={{ top: 8, right: 16, left: 4, bottom: 8 }}

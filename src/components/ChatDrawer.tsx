@@ -156,7 +156,7 @@ export function ChatDrawer({
   return (
     <aside
       aria-label="Ask AI chat drawer"
-      className="flex w-full max-w-sm shrink-0 flex-col border-l border-slate-200 bg-white lg:w-96"
+      className="flex w-full max-w-sm shrink-0 flex-col border-l border-slate-200 bg-white lg:sticky lg:top-[110px] lg:h-[calc(100vh-110px)] lg:w-96"
     >
       {/* Drawer Header */}
       <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3.5">

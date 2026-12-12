@@ -54,6 +54,52 @@ const DEFAULT_POLICY_RULES: PolicyRule = {
 
 const DEFAULT_PARTICIPANTS = ["Me"];
 
+const MAX_CONCURRENT_EXTRACTIONS = 2;
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchExtractWithRetry(body: {
+  fileDataUrl: string;
+  fileName: string;
+  fileType: string;
+}): Promise<ExtractionResponse> {
+  const maxAttempts = 3;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const extractRes = await fetch("/api/extract", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+    const payload = (await extractRes.json()) as ExtractionResponse & {
+      error?: string;
+    };
+
+    if (extractRes.ok) {
+      return payload;
+    }
+
+    const isRetryable =
+      extractRes.status === 429 ||
+      extractRes.status === 503 ||
+      extractRes.status === 504;
+
+    if (isRetryable && attempt < maxAttempts) {
+      await delay(1500 * attempt);
+      continue;
+    }
+
+    throw new Error(
+      payload.error || `Extraction failed (HTTP ${extractRes.status}).`
+    );
+  }
+
+  throw new Error("Extraction failed after multiple retries.");
+}
+
 const DEMO_SAMPLE_FILES = [
   "01-tokyo-cafe-jpy.pdf",
   "02-berlin-hotel-eur.pdf",
@@ -175,89 +221,102 @@ export default function Home() {
 
   // Hydrate persisted state from localStorage on mount
   useEffect(() => {
-    try {
-      let hydratedCurrency: SupportedCurrency = "USD";
-      const savedCurrency = localStorage.getItem(STORAGE_KEYS.targetCurrency);
-      if (savedCurrency && VALID_CURRENCY_SET.has(savedCurrency)) {
-        hydratedCurrency = savedCurrency as SupportedCurrency;
-        targetCurrencyRef.current = hydratedCurrency;
-        setTargetCurrency(hydratedCurrency);
-      }
+    let cancelled = false;
 
-      let hydratedPolicy: PolicyRule = DEFAULT_POLICY_RULES;
-      const savedPolicyRaw = localStorage.getItem(STORAGE_KEYS.policyRules);
-      if (savedPolicyRaw) {
-        const parsedPolicy = JSON.parse(savedPolicyRaw) as Partial<PolicyRule>;
-        if (parsedPolicy && typeof parsedPolicy === "object") {
-          hydratedPolicy = {
-            maxMealAmount:
-              typeof parsedPolicy.maxMealAmount === "number" &&
-              Number.isFinite(parsedPolicy.maxMealAmount)
-                ? parsedPolicy.maxMealAmount
-                : parsedPolicy.maxMealAmount === null
-                ? null
-                : DEFAULT_POLICY_RULES.maxMealAmount,
-            blockAlcohol:
-              typeof parsedPolicy.blockAlcohol === "boolean"
-                ? parsedPolicy.blockAlcohol
-                : DEFAULT_POLICY_RULES.blockAlcohol,
-            maxSingleExpense:
-              typeof parsedPolicy.maxSingleExpense === "number" &&
-              Number.isFinite(parsedPolicy.maxSingleExpense)
-                ? parsedPolicy.maxSingleExpense
-                : parsedPolicy.maxSingleExpense === null
-                ? null
-                : DEFAULT_POLICY_RULES.maxSingleExpense,
-          };
-          policyRulesRef.current = hydratedPolicy;
-          setPolicyRules(hydratedPolicy);
+    const hydrateFromStorage = async () => {
+      await Promise.resolve();
+      if (cancelled) return;
+
+      try {
+        let hydratedCurrency: SupportedCurrency = "USD";
+        const savedCurrency = localStorage.getItem(STORAGE_KEYS.targetCurrency);
+        if (savedCurrency && VALID_CURRENCY_SET.has(savedCurrency)) {
+          hydratedCurrency = savedCurrency as SupportedCurrency;
+          targetCurrencyRef.current = hydratedCurrency;
+          setTargetCurrency(hydratedCurrency);
         }
-      }
 
-      const savedParticipantsRaw = localStorage.getItem(
-        STORAGE_KEYS.participants
-      );
-      if (savedParticipantsRaw) {
-        const parsedParticipants = JSON.parse(savedParticipantsRaw) as unknown;
-        if (Array.isArray(parsedParticipants)) {
-          const cleaned = parsedParticipants
-            .filter((p): p is string => typeof p === "string")
-            .map((p) => p.trim())
-            .filter(Boolean);
-          if (cleaned.length > 0) {
-            setParticipants(Array.from(new Set(cleaned)));
+        let hydratedPolicy: PolicyRule = DEFAULT_POLICY_RULES;
+        const savedPolicyRaw = localStorage.getItem(STORAGE_KEYS.policyRules);
+        if (savedPolicyRaw) {
+          const parsedPolicy = JSON.parse(savedPolicyRaw) as Partial<PolicyRule>;
+          if (parsedPolicy && typeof parsedPolicy === "object") {
+            hydratedPolicy = {
+              maxMealAmount:
+                typeof parsedPolicy.maxMealAmount === "number" &&
+                Number.isFinite(parsedPolicy.maxMealAmount)
+                  ? parsedPolicy.maxMealAmount
+                  : parsedPolicy.maxMealAmount === null
+                  ? null
+                  : DEFAULT_POLICY_RULES.maxMealAmount,
+              blockAlcohol:
+                typeof parsedPolicy.blockAlcohol === "boolean"
+                  ? parsedPolicy.blockAlcohol
+                  : DEFAULT_POLICY_RULES.blockAlcohol,
+              maxSingleExpense:
+                typeof parsedPolicy.maxSingleExpense === "number" &&
+                Number.isFinite(parsedPolicy.maxSingleExpense)
+                  ? parsedPolicy.maxSingleExpense
+                  : parsedPolicy.maxSingleExpense === null
+                  ? null
+                  : DEFAULT_POLICY_RULES.maxSingleExpense,
+            };
+            policyRulesRef.current = hydratedPolicy;
+            setPolicyRules(hydratedPolicy);
           }
         }
-      }
 
-      const savedReceiptsRaw = localStorage.getItem(STORAGE_KEYS.receipts);
-      if (savedReceiptsRaw) {
-        const parsed = JSON.parse(savedReceiptsRaw) as unknown;
-        if (Array.isArray(parsed)) {
-          const normalized = (parsed as Receipt[]).map((r) =>
-            r.status === "processing"
-              ? {
-                  ...r,
-                  status: "error" as const,
-                  notes:
-                    "Extraction interrupted before completion. Please re-upload.",
-                }
-              : r
-          );
-          const evaluated = evaluateReceiptFlags(
-            normalized,
-            hydratedPolicy,
-            hydratedCurrency
-          );
-          receiptsRef.current = evaluated;
-          setReceipts(evaluated);
+        const savedParticipantsRaw = localStorage.getItem(
+          STORAGE_KEYS.participants
+        );
+        if (savedParticipantsRaw) {
+          const parsedParticipants = JSON.parse(savedParticipantsRaw) as unknown;
+          if (Array.isArray(parsedParticipants)) {
+            const cleaned = parsedParticipants
+              .filter((p): p is string => typeof p === "string")
+              .map((p) => p.trim())
+              .filter(Boolean);
+            if (cleaned.length > 0) {
+              setParticipants(Array.from(new Set(cleaned)));
+            }
+          }
         }
+
+        const savedReceiptsRaw = localStorage.getItem(STORAGE_KEYS.receipts);
+        if (savedReceiptsRaw) {
+          const parsed = JSON.parse(savedReceiptsRaw) as unknown;
+          if (Array.isArray(parsed)) {
+            const normalized = (parsed as Receipt[]).map((r) =>
+              r.status === "processing"
+                ? {
+                    ...r,
+                    status: "error" as const,
+                    notes:
+                      "Extraction interrupted before completion. Please re-upload.",
+                  }
+                : r
+            );
+            const evaluated = evaluateReceiptFlags(
+              normalized,
+              hydratedPolicy,
+              hydratedCurrency
+            );
+            receiptsRef.current = evaluated;
+            setReceipts(evaluated);
+          }
+        }
+      } catch {
+        // Ignore malformed storage or restricted browser storage
+      } finally {
+        hasHydratedRef.current = true;
       }
-    } catch {
-      // Ignore malformed storage or restricted browser storage
-    } finally {
-      hasHydratedRef.current = true;
-    }
+    };
+
+    void hydrateFromStorage();
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Persist receipts whenever they change after hydration
@@ -435,71 +494,18 @@ export default function Home() {
     );
   };
 
-  const processSingleFile = async (file: File) => {
-    const mimeType = getSupportedMimeType(file);
-    if (!mimeType) return;
-
-    const id = generateReceiptId();
-    let fileHash = "";
-    let fileDataUrl = "";
-
+  const extractPreparedReceipt = async (prepared: {
+    id: string;
+    fileName: string;
+    fileType: string;
+    fileDataUrl: string;
+  }) => {
     try {
-      [fileHash, fileDataUrl] = await Promise.all([
-        computeFileHash(file),
-        readFileAsDataUrl(file),
-      ]);
-    } catch (error: unknown) {
-      const failedReceipt = createProcessingReceipt({
-        id,
-        fileName: file.name,
-        fileHash: "",
-        fileType: mimeType,
-        fileDataUrl: "",
+      const payload = await fetchExtractWithRetry({
+        fileDataUrl: prepared.fileDataUrl,
+        fileName: prepared.fileName,
+        fileType: prepared.fileType,
       });
-      setReceipts((prev) => [
-        {
-          ...failedReceipt,
-          status: "error",
-          notes:
-            error instanceof Error
-              ? error.message
-              : "Failed to read uploaded file.",
-        },
-        ...prev,
-      ]);
-      return;
-    }
-
-    const placeholder = createProcessingReceipt({
-      id,
-      fileName: file.name,
-      fileHash,
-      fileType: mimeType,
-      fileDataUrl,
-    });
-
-    setReceipts((prev) => [placeholder, ...prev]);
-
-    try {
-      const extractRes = await fetch("/api/extract", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          fileDataUrl,
-          fileName: file.name,
-          fileType: mimeType,
-        }),
-      });
-
-      const payload = (await extractRes.json()) as ExtractionResponse & {
-        error?: string;
-      };
-
-      if (!extractRes.ok) {
-        throw new Error(
-          payload.error || `Extraction failed (HTTP ${extractRes.status}).`
-        );
-      }
 
       let convertedTotal: number | null = null;
       let exchangeRate: number | null = null;
@@ -527,7 +533,7 @@ export default function Home() {
 
       setReceipts((prev) => {
         const merged = prev.map((item) =>
-          item.id === id
+          item.id === prepared.id
             ? {
                 ...item,
                 status: "ready" as const,
@@ -561,7 +567,7 @@ export default function Home() {
           : "Unexpected error during extraction.";
       setReceipts((prev) =>
         prev.map((item) =>
-          item.id === id
+          item.id === prepared.id
             ? {
                 ...item,
                 status: "error",
@@ -575,7 +581,78 @@ export default function Home() {
 
   const handleFilesSelected = async (files: File[]) => {
     setActionNotice(null);
-    await Promise.all(files.map((file) => processSingleFile(file)));
+
+    const preparedQueue: {
+      id: string;
+      fileName: string;
+      fileType: string;
+      fileDataUrl: string;
+    }[] = [];
+    const newReceipts: Receipt[] = [];
+
+    for (const file of files) {
+      const mimeType = getSupportedMimeType(file);
+      if (!mimeType) continue;
+
+      const id = generateReceiptId();
+      try {
+        const [fileHash, fileDataUrl] = await Promise.all([
+          computeFileHash(file),
+          readFileAsDataUrl(file),
+        ]);
+        newReceipts.push(
+          createProcessingReceipt({
+            id,
+            fileName: file.name,
+            fileHash,
+            fileType: mimeType,
+            fileDataUrl,
+          })
+        );
+        preparedQueue.push({
+          id,
+          fileName: file.name,
+          fileType: mimeType,
+          fileDataUrl,
+        });
+      } catch (error: unknown) {
+        newReceipts.push({
+          ...createProcessingReceipt({
+            id,
+            fileName: file.name,
+            fileHash: "",
+            fileType: mimeType,
+            fileDataUrl: "",
+          }),
+          status: "error",
+          notes:
+            error instanceof Error
+              ? error.message
+              : "Failed to read uploaded file.",
+        });
+      }
+    }
+
+    if (newReceipts.length > 0) {
+      setReceipts((prev) => [...newReceipts, ...prev]);
+    }
+
+    // Controlled concurrency worker pool (2 at a time) to avoid Gemini burst 429s
+    let cursor = 0;
+    const workerCount = Math.min(
+      MAX_CONCURRENT_EXTRACTIONS,
+      preparedQueue.length
+    );
+
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (cursor < preparedQueue.length) {
+          const item = preparedQueue[cursor];
+          cursor += 1;
+          await extractPreparedReceipt(item);
+        }
+      })
+    );
   };
 
   const handleLoadDemoPack = async () => {
@@ -788,7 +865,7 @@ export default function Home() {
               type="button"
               onClick={() => void handleLoadDemoPack()}
               disabled={isLoadingDemoPack || processingCount > 0}
-              className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-sm font-medium text-emerald-800 transition hover:border-emerald-300 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-60"
+              className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-sm font-medium text-emerald-800 transition hover:border-emerald-300 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-60"
             >
               {isLoadingDemoPack ? (
                 <Loader2 className="h-4 w-4 animate-spin text-emerald-600" />
@@ -804,7 +881,7 @@ export default function Home() {
             <button
               type="button"
               onClick={handleExportCSV}
-              className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-700 shadow-2xs transition hover:bg-slate-50 hover:text-slate-900"
+              className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-700 shadow-2xs transition hover:bg-slate-50 hover:text-slate-900"
             >
               <FileSpreadsheet className="h-4 w-4 text-slate-500" />
               <span className="hidden md:inline">Export CSV</span>
@@ -814,7 +891,7 @@ export default function Home() {
             <button
               type="button"
               onClick={handleExportPDF}
-              className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-sm font-medium text-white shadow-2xs transition hover:bg-slate-800"
+              className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg bg-slate-900 px-3 text-sm font-medium text-white shadow-2xs transition hover:bg-slate-800"
             >
               <Download className="h-4 w-4" />
               <span className="hidden md:inline">Export PDF</span>
@@ -825,7 +902,7 @@ export default function Home() {
               type="button"
               onClick={() => setIsAiDrawerOpen((open) => !open)}
               aria-expanded={isAiDrawerOpen}
-              className={`inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-sm font-medium transition ${
+              className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 text-sm font-medium transition ${
                 isAiDrawerOpen
                   ? "border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700"
                   : "border-slate-300 bg-white text-slate-800 hover:bg-slate-50"
@@ -902,7 +979,7 @@ export default function Home() {
       {/* Main Workspace + Collapsible Ask AI Drawer */}
       <div className="mx-auto flex w-full max-w-[1600px] flex-1 min-h-0">
         {/* Primary Content Column */}
-        <main className="flex-1 overflow-y-auto px-4 py-6 sm:px-6 lg:px-8">
+        <main className="min-w-0 flex-1 overflow-y-auto px-4 py-6 sm:px-6 lg:px-8">
           {actionNotice && (
             <div className="mb-6 flex items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-900">
               <span>{actionNotice}</span>

@@ -117,7 +117,7 @@ export function ReceiptUploadZone({
       </h2>
       <p className="mx-auto mt-1 max-w-lg text-sm text-slate-600">
         Batch upload <span className="font-medium text-slate-800">JPG, PNG, WEBP, or PDF</span>{" "}
-        files in any language. Gemini 2.5 Flash extracts structured fields and
+        files in any language. Gemini extracts structured fields and
         converts totals to{" "}
         <span className="font-semibold text-slate-900">{targetCurrency}</span>{" "}
         using historical Frankfurter FX rates.

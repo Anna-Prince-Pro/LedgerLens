@@ -62,7 +62,13 @@ async function fetchFrankfurterRate(
     dateSegment
   )}?base=${encodeURIComponent(from)}&symbols=${encodeURIComponent(to)}`;
 
-  const response = await fetch(url);
+  const signal =
+    typeof AbortSignal !== "undefined" &&
+    typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(10000)
+      : undefined;
+
+  const response = await fetch(url, signal ? { signal } : undefined);
   if (!response.ok) {
     throw new Error(
       `Frankfurter API error (${response.status}) for ${from}->${to} on ${dateSegment}`

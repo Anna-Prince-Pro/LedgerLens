@@ -1,11 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
-import { GoogleGenAI, Type, type Schema } from "@google/genai";
+import { Type, type Schema } from "@google/genai";
+import { generateContentWithFallback } from "@/lib/gemini";
 import type {
   ConfidenceLevel,
   ExtractedField,
   ExtractionResponse,
   LineItem,
 } from "@/types/expense";
+
+export const maxDuration = 60;
 
 const ALLOWED_MIME_TYPES = new Set([
   "image/jpeg",
@@ -369,10 +372,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const ai = new GoogleGenAI({ apiKey });
-
-    const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
+    const response = await generateContentWithFallback(apiKey, {
       contents: [
         {
           role: "user",

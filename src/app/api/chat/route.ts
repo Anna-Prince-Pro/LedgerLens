@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { GoogleGenAI, Type, type Schema } from "@google/genai";
+import { Type, type Schema } from "@google/genai";
+import { generateContentWithFallback } from "@/lib/gemini";
+
+export const maxDuration = 60;
 
 interface ChatReceiptSummary {
   id: string;
@@ -111,8 +114,6 @@ export async function POST(request: NextRequest) {
         .filter(Boolean)
     );
 
-    const ai = new GoogleGenAI({ apiKey });
-
     const contextPayload = JSON.stringify(
       {
         targetCurrency,
@@ -123,8 +124,7 @@ export async function POST(request: NextRequest) {
       2
     );
 
-    const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
+    const response = await generateContentWithFallback(apiKey, {
       contents: [
         {
           role: "user",
